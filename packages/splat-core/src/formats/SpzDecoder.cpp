@@ -87,22 +87,6 @@ std::uint32_t readU32(const std::uint8_t* p) {
          (static_cast<std::uint32_t>(p[2]) << 16) | (static_cast<std::uint32_t>(p[3]) << 24);
 }
 
-// Decompressed size an NGSP container declares, or nullopt otherwise. NGSP declares the
-// point count and SH degree, so the unpacked float size follows directly: position,
-// scale, rotation, alpha and colour are 14 floats, plus 3 floats per SH coefficient.
-// Its streams inflate into buffers sized from that header, so the check is enough.
-// A gzip trailer also declares a size, but nothing ties it to what the stream inflates
-// to, so gzip is inflated here with a ceiling instead of trusted.
-std::optional<std::uint64_t> declaredDecodedSize(const std::uint8_t* data, std::size_t size) {
-  if (looksLikeNgsp(data, size) && size >= kNgspHeaderBytes) {
-    const std::uint64_t points = readU32(data + kPointCountOffset);
-    const std::uint32_t degree = std::min<std::uint32_t>(data[kShDegreeOffset], kMaxShDegree);
-    const std::uint64_t coefficients = (degree + 1) * (degree + 1) - 1;
-    return points * (14 + 3 * coefficients) * sizeof(float);
-  }
-  return std::nullopt;
-}
-
 // Inflates a gzip stream, stopping as soon as the output would pass `ceiling`. Room for
 // `expected` bytes, what the header declares, is taken at once rather than grown into.
 // Returns nullopt for a broken stream or one past the ceiling.
@@ -234,9 +218,15 @@ Result<spz::GaussianCloud> readStoredSpz(const std::uint8_t* data, std::size_t s
     return Error{ErrorCode::unsupportedFormat, "not an SPZ container (expected gzip or NGSP)"};
   }
 
-  if (const auto declared = declaredDecodedSize(data, size);
-      declared && *declared > options.maxDecodedBytes) {
-    return Error{ErrorCode::corrupt, "SPZ payload exceeds the decoded size ceiling"};
+  // NGSP declares its point count and SH degree, so its packed size follows from the header
+  // and the file is refused before any stream is read. The ceiling bounds packed bytes for
+  // both containers: an 8M-splat degree 3 world packs to 512 MB and unpacks to 1.9 GB of
+  // floats, which the loader's memory admission judges, not this.
+  if (looksLikeNgsp(data, size)) {
+    const auto header = readSpzHeader(data, size);
+    if (header && header.value().inflatedBytes() > options.maxDecodedBytes) {
+      return Error{ErrorCode::corrupt, "SPZ payload exceeds the decoded size ceiling"};
+    }
   }
 
   // UNSPECIFIED keeps the values as the file stores them, whatever frame it declares.

@@ -206,6 +206,22 @@ TEST(SpzDecoder, RejectsPayloadsBeyondTheDecodedSizeCeiling) {
   EXPECT_TRUE(decodeSpz(bytes.data(), bytes.size(), options).ok());
 }
 
+// The ceiling counts packed bytes in both containers. A version 4 splat packs into the 16
+// byte header plus 20 bytes and unpacks to 56 bytes of floats; counting the floats refused
+// worlds a third the size the ceiling is documented to fit.
+TEST(SpzDecoder, CountsVersion4ContainersByTheirPackedSize) {
+  auto bytes = encodeOneSplat(4);
+  ASSERT_EQ(bytes[0], 'N');
+  SpzDecodeOptions options;
+  options.maxDecodedBytes = 35;
+  auto refused = decodeSpz(bytes.data(), bytes.size(), options);
+  ASSERT_FALSE(refused.ok());
+  EXPECT_EQ(refused.error().code, ErrorCode::corrupt);
+  options.maxDecodedBytes = 36;
+  auto result = decodeSpz(bytes.data(), bytes.size(), options);
+  EXPECT_TRUE(result.ok()) << result.error().message;
+}
+
 TEST(SpzDecoder, AccumulatesBoundsAcrossSplats) {
   spz::GaussianCloud cloud;
   cloud.numPoints = 3;
